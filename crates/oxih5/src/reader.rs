@@ -331,21 +331,21 @@ pub(crate) fn read_dataset_from_group(
     crate::links::resolve_dataset_in_group(file_data, group, name, source_dir, cache)
 }
 
-/// Parse all attribute messages (0x000C) from an object header and return
-/// the decoded [`Attribute`] list.  Attributes that fail to parse are silently
-/// skipped so that one malformed attribute does not abort the entire read.
+/// Read every attribute of the object header at `header_address`: compact
+/// Attribute messages (0x000C) and, when the object has crossed libhdf5's
+/// dense-storage threshold, the attributes indexed through its Attribute Info
+/// message (0x0015).  Attributes that fail to parse are skipped so that one
+/// malformed attribute does not abort the entire read; see
+/// [`oxih5_format::attributes::read_attributes`] for the exact rules.
 pub(crate) fn read_attributes_from_header(
     file_data: &[u8],
     header_address: u64,
 ) -> Result<Vec<Attribute>, OxiH5Error> {
-    let messages = header::parse_messages(file_data, header_address)?;
-    let mut attrs = Vec::new();
-    for msg in &messages {
-        if msg.msg_type == 0x000C {
-            if let Ok(attr) = message::parse_attribute(&msg.data) {
-                attrs.push(attr);
-            }
-        }
-    }
-    Ok(attrs)
+    let sb = oxih5_format::superblock::parse(file_data)?;
+    let ctx = oxih5_format::context::ParseContext::new(
+        sb.size_of_offsets,
+        sb.size_of_lengths,
+        sb.base_address,
+    );
+    oxih5_format::attributes::read_attributes(file_data, header_address, &ctx)
 }

@@ -9,6 +9,29 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [0.2.4] - Unreleased
 
+### Fixed
+
+**Dense attribute storage was invisible**
+
+- **Objects with more than eight attributes read as having none.** libhdf5
+  moves attributes out of the object header into *dense* storage — a fractal
+  heap of attribute messages indexed by version-2 B-trees — once an object
+  crosses its compact limit (eight by default), and records their location in
+  an Attribute Info message (0x0015). oxih5 only walked compact Attribute
+  messages (0x000C), so every attribute of such an object vanished. netCDF-4
+  adds five attributes of its own to every coordinate variable, so four user
+  attributes were enough to trigger this, and `oxinetcdf` then lost the
+  dimension-scale markers and degraded real CF files to `phony_dim_N`.
+  `oxih5_format::attributes::read_attributes` now enumerates both stores:
+  `attr_msg::parse_attribute_info` decodes the message, and
+  `btree_v2::parse_attr_creation_order_index` / `parse_attr_name_index` walk
+  the type-9 and type-8 indices over the existing fractal-heap reader.
+  `File::attrs_of`, `attr_views`, `Dataset::attributes` and `Group::attrs` all
+  go through it. Pinned against `tests/fixtures/dense_attrs.nc` (`ncgen -4`,
+  netCDF-C 4.10.1 / libhdf5 2.1.1).
+
+---
+
 ## [0.2.3] - 2026-08-06
 
 ### Fixed

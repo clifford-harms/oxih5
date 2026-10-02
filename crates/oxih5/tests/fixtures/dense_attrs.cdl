@@ -1,0 +1,37 @@
+// Source of dense_attrs.nc.  Regenerate with:  ncgen -4 -o dense_attrs.nc dense_attrs.cdl
+// netCDF-4 adds CLASS, NAME, REFERENCE_LIST, _Netcdf4Coordinates and _Netcdf4Dimid to every
+// coordinate variable, so four user attributes push rlat and rlon past libhdf5's eight-attribute
+// compact limit into dense storage (Attribute Info message + fractal heap + v2 B-trees).
+netcdf dense_attributes {
+dimensions:
+  rlat = 3 ;
+  rlon = 4 ;
+variables:
+  double rlat(rlat) ;
+    rlat:standard_name = "grid_latitude" ;
+    rlat:long_name = "latitude in rotated pole grid" ;
+    rlat:units = "degrees" ;
+    rlat:axis = "Y" ;
+  double rlon(rlon) ;
+    rlon:standard_name = "grid_longitude" ;
+    rlon:long_name = "longitude in rotated pole grid" ;
+    rlon:units = "degrees" ;
+    rlon:axis = "X" ;
+  int rotated_pole ;
+    rotated_pole:grid_mapping_name = "rotated_latitude_longitude" ;
+    rotated_pole:grid_north_pole_latitude = 39.25 ;
+    rotated_pole:grid_north_pole_longitude = -162. ;
+  float tas(rlat, rlon) ;
+    tas:standard_name = "air_temperature" ;
+    tas:units = "K" ;
+    tas:grid_mapping = "rotated_pole" ;
+    tas:_FillValue = -999.f ;
+  :Conventions = "CF-1.11" ;
+  :title = "dense-attribute fixture: coordinates with more than three user attributes" ;
+data:
+  rlat = -3., 0., 5. ;
+  rlon = -5., 0., 5., 10. ;
+  tas = 270., 271., 272., 273.,
+        274., 275., 276., -999.,
+        278., 279., 280., 281. ;
+}

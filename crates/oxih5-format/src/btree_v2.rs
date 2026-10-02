@@ -8,8 +8,25 @@ const UNDEF: u64 = u64::MAX;
 const MAX_DEPTH: u16 = 64;
 
 // ---------------------------------------------------------------------------
-// Name-index (type 5) public entry point
+// Heap-ID indices: group links (type 5) and dense attributes (types 8 and 9)
 // ---------------------------------------------------------------------------
+
+/// Where the fractal-heap ID sits inside one record of a heap-ID index.
+///
+/// Every record type that indexes heap objects carries the heap ID verbatim;
+/// the surrounding fields (name hash, message flags, creation order) differ
+/// per type but are not needed for enumeration.
+#[derive(Debug, Clone, Copy)]
+struct HeapIdRecord {
+    /// B-tree record type this layout belongs to (5, 8 or 9).
+    record_type: u8,
+    /// Total record size in bytes, validated against the header.
+    record_size: u16,
+    /// Byte offset of the heap ID within the record.
+    heap_id_offset: usize,
+    /// Byte length of the heap ID.
+    heap_id_len: usize,
+}
 
 /// Parse a B-tree v2 group name index (type 5), returning all raw heap IDs.
 ///
@@ -23,15 +40,73 @@ pub fn parse_name_index(
     header_address: u64,
     heap_id_len: u8,
 ) -> Result<Vec<Vec<u8>>, OxiH5Error> {
-    let base = header_address as usize;
+    let layout = HeapIdRecord {
+        record_type: 5,
+        record_size: 4u16.saturating_add(heap_id_len as u16),
+        heap_id_offset: 4,
+        heap_id_len: heap_id_len as usize,
+    };
+    parse_heap_id_index(file_data, header_address, layout)
+}
+
+/// Heap ID length used by libhdf5 for dense attribute heaps; types 8 and 9
+/// embed it directly in their record layout (HDF5 spec §III.A.2, record types
+/// 8 and 9).
+const ATTR_HEAP_ID_LEN: usize = 8;
+
+/// Parse a B-tree v2 attribute name index (type 8), returning all raw heap IDs.
+///
+/// Record layout: heap ID (8) + message flags (1) + creation order (4) +
+/// name hash (4) = 17 bytes.  Records come back in hash order.
+pub fn parse_attr_name_index(
+    file_data: &[u8],
+    header_address: u64,
+) -> Result<Vec<Vec<u8>>, OxiH5Error> {
+    let layout = HeapIdRecord {
+        record_type: 8,
+        record_size: 17,
+        heap_id_offset: 0,
+        heap_id_len: ATTR_HEAP_ID_LEN,
+    };
+    parse_heap_id_index(file_data, header_address, layout)
+}
+
+/// Parse a B-tree v2 attribute creation-order index (type 9), returning all
+/// raw heap IDs in creation order.
+///
+/// Record layout: heap ID (8) + message flags (1) + creation order (4) = 13 bytes.
+pub fn parse_attr_creation_order_index(
+    file_data: &[u8],
+    header_address: u64,
+) -> Result<Vec<Vec<u8>>, OxiH5Error> {
+    let layout = HeapIdRecord {
+        record_type: 9,
+        record_size: 13,
+        heap_id_offset: 0,
+        heap_id_len: ATTR_HEAP_ID_LEN,
+    };
+    parse_heap_id_index(file_data, header_address, layout)
+}
+
+/// Shared traversal for every heap-ID index type: validates the BTHD header
+/// against `layout` and collects the heap ID of every record, leaves in
+/// left-to-right order.
+fn parse_heap_id_index(
+    file_data: &[u8],
+    header_address: u64,
+    layout: HeapIdRecord,
+) -> Result<Vec<Vec<u8>>, OxiH5Error> {
+    let label = format!("BTHD (type {} index)", layout.record_type);
+    let base = usize::try_from(header_address)
+        .map_err(|_| OxiH5Error::Format(format!("{label}: header address overflow")))?;
 
     // B-tree v2 header ("BTHD") — identical layout to the chunk-index case.
     let hdr_end = base
         .checked_add(38)
-        .ok_or_else(|| OxiH5Error::Format("BTHD (name index): header address overflow".into()))?;
+        .ok_or_else(|| OxiH5Error::Format(format!("{label}: header address overflow")))?;
     if hdr_end > file_data.len() {
         return Err(OxiH5Error::Format(format!(
-            "BTHD (name index): header at {:#x} exceeds file length {}",
+            "{label}: header at {:#x} exceeds file length {}",
             base,
             file_data.len()
         )));
@@ -40,21 +115,22 @@ pub fn parse_name_index(
     let sig = &file_data[base..base + 4];
     if sig != b"BTHD" {
         return Err(OxiH5Error::Format(format!(
-            "BTHD (name index): bad signature {sig:?} at {base:#x}"
+            "{label}: bad signature {sig:?} at {base:#x}"
         )));
     }
 
     let version = file_data[base + 4];
     if version != 0 {
         return Err(OxiH5Error::Format(format!(
-            "BTHD (name index): unsupported version {version}"
+            "{label}: unsupported version {version}"
         )));
     }
 
     let btree_type = file_data[base + 5];
-    if btree_type != 5 {
+    if btree_type != layout.record_type {
         return Err(OxiH5Error::NotImplemented(format!(
-            "BTHD (name index): expected type 5, got {btree_type}"
+            "{label}: expected type {}, got {btree_type}",
+            layout.record_type
         )));
     }
 
@@ -62,17 +138,16 @@ pub fn parse_name_index(
     let record_size = read_u16_le(file_data, base + 10)?;
     let tree_depth = read_u16_le(file_data, base + 12)?;
 
-    // Validate: record_size must equal 4 (name_hash) + heap_id_len.
-    let expected_record_size = 4u16.saturating_add(heap_id_len as u16);
-    if record_size != expected_record_size {
+    if record_size != layout.record_size {
         return Err(OxiH5Error::Format(format!(
-            "BTHD (name index): record_size {record_size} != 4 + heap_id_len {heap_id_len} = {expected_record_size}"
+            "{label}: record_size {record_size} != expected {}",
+            layout.record_size
         )));
     }
 
     if tree_depth > MAX_DEPTH {
         return Err(OxiH5Error::Format(format!(
-            "BTHD (name index): tree depth {tree_depth} exceeds maximum {MAX_DEPTH}"
+            "{label}: tree depth {tree_depth} exceeds maximum {MAX_DEPTH}"
         )));
     }
 
@@ -80,103 +155,103 @@ pub fn parse_name_index(
     let root_nrecords = read_u16_le(file_data, base + 24)?;
 
     if root_addr == UNDEF {
-        // Empty tree — no links.
+        // Empty tree — no records.
         return Ok(Vec::new());
     }
 
     let mut heap_ids = Vec::new();
-    parse_name_index_node(
-        file_data,
-        root_addr,
-        tree_depth,
-        root_nrecords,
-        record_size,
-        heap_id_len,
-        &mut heap_ids,
-        0,
-    )?;
+    let root = IndexNode {
+        address: root_addr,
+        depth: tree_depth,
+        num_records: root_nrecords,
+    };
+    parse_heap_id_node(file_data, root, layout, &mut heap_ids, 0)?;
 
     Ok(heap_ids)
 }
 
-/// Recursive traversal of a B-tree v2 name-index node.
-///
-/// Leaf nodes (BTLF, depth=0): skip 4-byte hash, collect `heap_id_len` bytes.
-/// Internal nodes (BTIN, depth>0): recurse into children.
-#[allow(clippy::too_many_arguments)]
-fn parse_name_index_node(
-    file_data: &[u8],
-    node_addr: u64,
+/// A child pointer of a heap-ID index: where the node is and what it holds.
+#[derive(Debug, Clone, Copy)]
+struct IndexNode {
+    address: u64,
     depth: u16,
     num_records: u16,
-    record_size: u16,
-    heap_id_len: u8,
+}
+
+/// Recursive traversal of a heap-ID index node.
+///
+/// Leaf nodes (BTLF, depth=0): collect the heap ID of every record.
+/// Internal nodes (BTIN, depth>0): recurse into children.
+fn parse_heap_id_node(
+    file_data: &[u8],
+    node: IndexNode,
+    layout: HeapIdRecord,
     heap_ids: &mut Vec<Vec<u8>>,
     recursion: u16,
 ) -> Result<(), OxiH5Error> {
+    let label = format!("BTreeV2 type {} index", layout.record_type);
     if recursion > MAX_DEPTH {
-        return Err(OxiH5Error::Format(
-            "BTreeV2 name index: recursion limit reached".into(),
-        ));
+        return Err(OxiH5Error::Format(format!(
+            "{label}: recursion limit reached"
+        )));
     }
-    if node_addr == UNDEF {
+    if node.address == UNDEF {
         return Ok(());
     }
 
-    let base = node_addr as usize;
+    let base = usize::try_from(node.address)
+        .map_err(|_| OxiH5Error::Format(format!("{label}: node address overflow")))?;
 
     // Both BTIN and BTLF start with: signature(4) + version(1) + type(1) = 6 bytes.
     let sig_end = base
         .checked_add(6)
-        .ok_or_else(|| OxiH5Error::Format("BTreeV2 name-index node: address overflow".into()))?;
+        .ok_or_else(|| OxiH5Error::Format(format!("{label}: node address overflow")))?;
     if sig_end > file_data.len() {
         return Err(OxiH5Error::Format(format!(
-            "BTreeV2 name-index node at {:#x}: truncated",
-            base
+            "{label}: node at {base:#x} truncated"
         )));
     }
 
-    let expected_sig: &[u8] = if depth == 0 { b"BTLF" } else { b"BTIN" };
+    let expected_sig: &[u8] = if node.depth == 0 { b"BTLF" } else { b"BTIN" };
     let sig = &file_data[base..base + 4];
     if sig != expected_sig {
         return Err(OxiH5Error::Format(format!(
-            "BTreeV2 name-index node at {base:#x} depth={depth}: expected {expected_sig:?}, got {sig:?}"
+            "{label}: node at {base:#x} depth={}: expected {expected_sig:?}, got {sig:?}",
+            node.depth
         )));
     }
 
     let node_version = file_data[base + 4];
     if node_version != 0 {
         return Err(OxiH5Error::Format(format!(
-            "BTreeV2 name-index node: unsupported version {node_version}"
+            "{label}: unsupported node version {node_version}"
         )));
     }
 
     // Records start at offset 6 in the node.
     let records_start = base + 6;
-    let record_count = num_records as usize;
-    let rs = record_size as usize;
-    let hil = heap_id_len as usize;
+    let record_count = node.num_records as usize;
+    let rs = layout.record_size as usize;
 
-    if depth == 0 {
+    let records_end = records_start
+        .checked_add(record_count * rs)
+        .ok_or_else(|| OxiH5Error::Format(format!("{label}: record range overflow")))?;
+
+    if node.depth == 0 {
         // ---------- Leaf node (BTLF) ----------
-        let records_end = records_start
-            .checked_add(record_count * rs)
-            .ok_or_else(|| OxiH5Error::Format("BTLF (name index): record range overflow".into()))?;
         if records_end > file_data.len() {
             return Err(OxiH5Error::Format(format!(
-                "BTLF (name index) at {base:#x}: record data truncated (need {records_end}, have {})",
+                "{label}: leaf at {base:#x} record data truncated (need {records_end}, have {})",
                 file_data.len()
             )));
         }
 
         for i in 0..record_count {
-            let r_off = records_start + i * rs;
-            // Skip 4 bytes of name hash, take heap_id_len bytes.
-            let id_off = r_off + 4;
-            let id_end = id_off + hil;
+            let id_off = records_start + i * rs + layout.heap_id_offset;
+            let id_end = id_off + layout.heap_id_len;
             let id_bytes = file_data.get(id_off..id_end).ok_or_else(|| {
                 OxiH5Error::Format(format!(
-                    "BTLF (name index) at {base:#x}: record {i} heap_id out of bounds"
+                    "{label}: leaf at {base:#x} record {i} heap_id out of bounds"
                 ))
             })?;
             heap_ids.push(id_bytes.to_vec());
@@ -187,41 +262,28 @@ fn parse_name_index_node(
         // Each child pointer: address(8) + num_records_in_child(2) — same as chunk tree.
         let child_ptr_size = 8 + 2;
 
-        let records_end = records_start
-            .checked_add(record_count * rs)
-            .ok_or_else(|| OxiH5Error::Format("BTIN (name index): record range overflow".into()))?;
         let children_end = records_end
             .checked_add(child_count * child_ptr_size)
-            .ok_or_else(|| {
-                OxiH5Error::Format("BTIN (name index): children range overflow".into())
-            })?;
+            .ok_or_else(|| OxiH5Error::Format(format!("{label}: children range overflow")))?;
 
         if children_end > file_data.len() {
             return Err(OxiH5Error::Format(format!(
-                "BTIN (name index) at {base:#x}: node data truncated (need {children_end}, have {})",
+                "{label}: internal node at {base:#x} truncated (need {children_end}, have {})",
                 file_data.len()
             )));
         }
 
         for c in 0..child_count {
             let ptr_off = records_end + c * child_ptr_size;
-            let child_addr = read_u64_le(file_data, ptr_off)?;
-            let child_nrecords = read_u16_le(file_data, ptr_off + 8)?;
-
-            if child_addr == UNDEF {
+            let child = IndexNode {
+                address: read_u64_le(file_data, ptr_off)?,
+                depth: node.depth - 1,
+                num_records: read_u16_le(file_data, ptr_off + 8)?,
+            };
+            if child.address == UNDEF {
                 continue;
             }
-
-            parse_name_index_node(
-                file_data,
-                child_addr,
-                depth - 1,
-                child_nrecords,
-                record_size,
-                heap_id_len,
-                heap_ids,
-                recursion + 1,
-            )?;
+            parse_heap_id_node(file_data, child, layout, heap_ids, recursion + 1)?;
         }
     }
 
@@ -752,5 +814,66 @@ mod tests {
         assert_eq!(ids.len(), 2, "expected 2 heap IDs, got {}", ids.len());
         assert_eq!(ids[0], id0.to_vec(), "first heap_id mismatch");
         assert_eq!(ids[1], id1.to_vec(), "second heap_id mismatch");
+    }
+
+    /// Build a BTHD header at offset 0 pointing at a single BTLF leaf holding
+    /// `records` raw record bytes of `record_size` each.
+    fn single_leaf_tree(record_type: u8, record_size: u16, records: &[Vec<u8>]) -> Vec<u8> {
+        let leaf_pos: u64 = 64;
+        let mut buf = vec![0u8; 64 + 6 + records.len() * record_size as usize + 4];
+        buf[0..4].copy_from_slice(b"BTHD");
+        buf[5] = record_type;
+        buf[6..10].copy_from_slice(&512u32.to_le_bytes());
+        buf[10..12].copy_from_slice(&record_size.to_le_bytes());
+        buf[16..24].copy_from_slice(&leaf_pos.to_le_bytes());
+        buf[24..26].copy_from_slice(&(records.len() as u16).to_le_bytes());
+        buf[26..34].copy_from_slice(&(records.len() as u64).to_le_bytes());
+        let leaf = leaf_pos as usize;
+        buf[leaf..leaf + 4].copy_from_slice(b"BTLF");
+        buf[leaf + 5] = record_type;
+        let mut pos = leaf + 6;
+        for record in records {
+            assert_eq!(record.len(), record_size as usize);
+            buf[pos..pos + record.len()].copy_from_slice(record);
+            pos += record.len();
+        }
+        buf
+    }
+
+    /// Type 8 records carry the heap ID first, then flags, creation order and
+    /// name hash; the heap ID must come back untouched and the header's record
+    /// size must be checked against the type.
+    #[test]
+    fn attr_name_index_returns_heap_ids() {
+        let id0 = [0x00, 0xfc, 0, 0, 0, 0, 0x3c, 0];
+        let id1 = [0x00, 0x5a, 1, 0, 0, 0, 0x1b, 0];
+        let mut r0 = id0.to_vec();
+        r0.push(0); // message flags
+        r0.extend_from_slice(&5u32.to_le_bytes()); // creation order
+        r0.extend_from_slice(&0x1020_a84c_u32.to_le_bytes()); // name hash
+        let mut r1 = id1.to_vec();
+        r1.push(0);
+        r1.extend_from_slice(&7u32.to_le_bytes());
+        r1.extend_from_slice(&0x3742_bd87_u32.to_le_bytes());
+        let buf = single_leaf_tree(8, 17, &[r0, r1]);
+        let ids = parse_attr_name_index(&buf, 0).unwrap();
+        assert_eq!(ids, vec![id0.to_vec(), id1.to_vec()]);
+
+        // A creation-order index has a different record size; reading it as a
+        // name index must fail loudly rather than mis-slice the records.
+        assert!(parse_attr_creation_order_index(&buf, 0).is_err());
+    }
+
+    #[test]
+    fn attr_creation_order_index_returns_heap_ids() {
+        let id = [0x00, 0x16, 0, 0, 0, 0, 0x41, 0];
+        let mut record = id.to_vec();
+        record.push(0);
+        record.extend_from_slice(&0u32.to_le_bytes());
+        let buf = single_leaf_tree(9, 13, &[record]);
+        assert_eq!(
+            parse_attr_creation_order_index(&buf, 0).unwrap(),
+            vec![id.to_vec()]
+        );
     }
 }

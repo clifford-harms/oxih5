@@ -41,6 +41,8 @@
 
 #![forbid(unsafe_code)]
 
+pub mod attr_msg;
+pub mod attributes;
 pub mod btree;
 pub mod btree_v1_chunk;
 pub mod btree_v2;
