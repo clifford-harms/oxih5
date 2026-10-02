@@ -2,6 +2,8 @@
 // netCDF-4 adds CLASS, NAME, REFERENCE_LIST, _Netcdf4Coordinates and _Netcdf4Dimid to every
 // coordinate variable, so four user attributes push rlat and rlon past libhdf5's eight-attribute
 // compact limit into dense storage (Attribute Info message + fractal heap + v2 B-trees).
+// rlat carries five user attributes, one of them longer than the 1 KiB starting block of an HDF5
+// attribute heap, so its dense store needs an indirect root block (FHIB) as real-world files do.
 netcdf dense_attributes {
 dimensions:
   rlat = 3 ;
@@ -12,6 +14,7 @@ variables:
     rlat:long_name = "latitude in rotated pole grid" ;
     rlat:units = "degrees" ;
     rlat:axis = "Y" ;
+    rlat:comment = "sentence 00 of a long provenance note that pushes the attribute heap past its 1 KiB starting block; sentence 01 of a long provenance note that pushes the attribute heap past its 1 KiB starting block; sentence 02 of a long provenance note that pushes the attribute heap past its 1 KiB starting block; sentence 03 of a long provenance note that pushes the attribute heap past its 1 KiB starting block; sentence 04 of a long provenance note that pushes the attribute heap past its 1 KiB starting block; sentence 05 of a long provenance note that pushes the attribute heap past its 1 KiB starting block; sentence 06 of a long provenance note that pushes the attribute heap past its 1 KiB starting block; sentence 07 of a long provenance note that pushes the attribute heap past its 1 KiB starting block; sentence 08 of a long provenance note that pushes the attribute heap past its 1 KiB starting block; sentence 09 of a long provenance note that pushes the attribute heap past its 1 KiB starting block; sentence 10 of a long provenance note that pushes the attribute heap past its 1 KiB starting block; sentence 11 of a long provenance note that pushes the attribute heap past its 1 KiB starting block; sentence 12 of a long provenance note that pushes the attribute heap past its 1 KiB starting block; sentence 13 of a long provenance note that pushes the attribute heap past its 1 KiB starting block; sentence 14 of a long provenance note that pushes the attribute heap past its 1 KiB starting block; sentence 15 of a long provenance note that pushes the attribute heap past its 1 KiB starting block;" ;
   double rlon(rlon) ;
     rlon:standard_name = "grid_longitude" ;
     rlon:long_name = "longitude in rotated pole grid" ;

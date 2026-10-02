@@ -42,6 +42,7 @@ fn dense_attributes_are_enumerated_in_creation_order() {
             "long_name",
             "units",
             "axis",
+            "comment",
             "REFERENCE_LIST",
         ]
     );
@@ -52,6 +53,11 @@ fn dense_attributes_are_enumerated_in_creation_order() {
     assert_eq!(dimid.as_i64(), Some(0));
     let class = views.iter().find(|v| v.name() == "CLASS").unwrap();
     assert_eq!(class.as_str().as_deref(), Some("DIMENSION_SCALE"));
+    // The 1.6 KB comment pushes rlat's heap past its 1 KiB starting block, so
+    // its root is an indirect block (FHIB) with three rows of direct blocks.
+    let comment = views.iter().find(|v| v.name() == "comment").unwrap();
+    let text = comment.as_str().unwrap();
+    assert!(text.len() > 1024 && text.starts_with("sentence 00 of"));
 }
 
 #[test]
@@ -62,6 +68,10 @@ fn attrs_of_resolves_dense_storage_by_address() {
     let addr = file.header_addr_of("/rlon").unwrap();
     let attrs = file.attrs_of(addr).unwrap();
     assert_eq!(attrs.len(), 9);
+    let rlat = file
+        .attrs_of(file.header_addr_of("/rlat").unwrap())
+        .unwrap();
+    assert_eq!(rlat.len(), 10);
     assert!(attrs.iter().any(|a| a.name == "NAME"));
 }
 

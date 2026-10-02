@@ -305,9 +305,15 @@ impl<'a> FractalHeap<'a> {
             return Err(OxiH5Error::NotFound("fractal heap: heap is empty".into()));
         }
 
-        let num_direct_rows = self.num_direct_rows();
-
-        if self.current_rows == 0 || self.current_rows <= num_direct_rows {
+        // The spec keys the root block's kind on "Current # of Rows in Root
+        // Indirect Block": zero means the root is a single direct block,
+        // anything else an indirect block (HDF5 file format §III.G).  A root
+        // indirect block whose rows all hold direct blocks is still an FHIB,
+        // so the row count is never compared with the direct-row count here.
+        // libhdf5 switches to an indirect root as soon as a heap outgrows its
+        // starting block (1 KiB for attribute heaps), which any object with a
+        // few hundred bytes of attributes does.
+        if self.current_rows == 0 {
             // Root is a single direct block.  When the heap declares I/O filters,
             // that root direct block is stored filtered (e.g. deflate) on disk.
             if let Some(filt) = &self.io_filter {
@@ -425,13 +431,17 @@ impl<'a> FractalHeap<'a> {
         }
     }
 
-    /// Number of bytes used to encode the "Block Offset" field in FHDB and FHIB nodes.
+    /// Number of bytes used to encode the "Block Offset" field in FHDB and FHIB nodes:
+    /// `ceil(max_heap_size_bits / 8)`, per HDF5 file format §III.G.
     ///
-    /// Per empirical analysis of h5py-generated HDF5 files, the block offset is
-    /// stored in `soo` (size_of_offsets) bytes — not in `ceil(max_heap_size_bits/8)` bytes
-    /// as the spec excerpt suggests.  Using `soo` gives the correct data-region start offset.
+    /// Attribute heaps written by libhdf5 declare a 40-bit maximum heap size, so
+    /// their block offsets are 5 bytes; reading `size_of_offsets` (8) bytes here
+    /// shifted every entry of an indirect root block by three bytes and produced
+    /// addresses far outside the file.  Only indirect blocks consult this field:
+    /// a managed object's heap offset already accounts for its direct block's
+    /// header, so direct-block reads never need it.
     fn block_offset_size(&self) -> usize {
-        self.size_of_offsets as usize
+        (self.max_heap_size_bits as usize).div_ceil(8).max(1)
     }
 
     /// Read `object_size` bytes starting at `heap_offset` from a direct block
@@ -911,14 +921,14 @@ mod tests {
 
     #[test]
     fn test_indirect_block_single_level() {
-        // Layout (soo=8, bos=soo=8):
+        // Layout (soo=8, bos=ceil(16/8)=2):
         //   FRHP at offset 0   (256+ bytes header)
         //   FHIB at offset 300
         //   FHDB_0_0 at offset 600   (row 0, col 0: heap range 0..512)
         //   FHDB_0_1 at offset 1200  (row 0, col 1: heap range 512..1024)
         //
         // table_width=2, starting_block_size=512, max_direct_block_size=65536
-        // size_of_offsets=8, so block_offset in FHIB/FHDB = 8 bytes
+        // max_heap_size_bits=16, so block_offset in FHIB = 2 bytes
         //
         // Target: heap_offset=600, size=4
         //   row=0 (cumulative=0), col=1 (600 >= 512, 600 < 1024)
@@ -932,6 +942,7 @@ mod tests {
         let max_heap_size_bits: u16 = 16;
         let max_direct_block_size: u64 = 65536;
         let soo: usize = 8; // size_of_offsets
+        let bos: usize = 2; // ceil(max_heap_size_bits / 8)
 
         let obj = [0xDE_u8, 0xAD, 0xBE, 0xEF];
 
@@ -958,13 +969,13 @@ mod tests {
         buf[..frhp.len()].copy_from_slice(&frhp);
 
         // FHIB at offset 300
-        // Header: "FHIB"(4) + ver(1) + heap_hdr_addr(soo=8) + block_offset(soo=8) = 21 bytes
+        // Header: "FHIB"(4) + ver(1) + heap_hdr_addr(soo=8) + block_offset(bos=2) = 15 bytes
         let fhib_base = fhib_addr as usize;
         buf[fhib_base..fhib_base + 4].copy_from_slice(b"FHIB");
         buf[fhib_base + 4] = 0; // version
                                 // heap_hdr_addr at fhib_base+5..+13 = 0 (points to FRHP)
-                                // block_offset at fhib_base+13..21 = 0 (8 bytes)
-        let entries_start = fhib_base + 4 + 1 + soo + soo; // = fhib_base + 21
+                                // block_offset at fhib_base+13..15 = 0 (2 bytes)
+        let entries_start = fhib_base + 4 + 1 + soo + bos; // = fhib_base + 15
                                                            // Row 0, col 0: fhdb_0_0_addr
         buf[entries_start..entries_start + soo].copy_from_slice(&fhdb_0_0_addr.to_le_bytes());
         // Row 0, col 1: fhdb_0_1_addr

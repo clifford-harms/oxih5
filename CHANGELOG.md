@@ -30,6 +30,21 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   go through it. Pinned against `tests/fixtures/dense_attrs.nc` (`ncgen -4`,
   netCDF-C 4.10.1 / libhdf5 2.1.1).
 
+**Fractal heaps with an indirect root block were unreadable**
+
+- **A root indirect block was mistaken for a direct block, and its entries
+  were misaligned.** `FractalHeap::read_object` treated any root whose row
+  count fitted the direct rows as a direct block, so an `FHIB` root failed the
+  `FHDB` signature check; and `block_offset_size` read `size_of_offsets` bytes
+  for the indirect block's "Block Offset" field where the format specifies
+  `ceil(max_heap_size_bits / 8)` (5 bytes for libhdf5's 40-bit attribute heaps),
+  shifting every child address by three bytes. libhdf5 moves a heap to an
+  indirect root as soon as it outgrows its starting block (1 KiB for attribute
+  heaps), so any object with a few hundred bytes of dense attributes — every
+  real-world netCDF-4 root group — hit this. The root kind now follows the
+  "Current # of Rows" field alone and the offset width follows the heap size;
+  `dense_attrs.nc` carries a 1.6 KB attribute to pin the indirect layout.
+
 ---
 
 ## [0.2.3] - 2026-08-06
