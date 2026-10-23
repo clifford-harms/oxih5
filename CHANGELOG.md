@@ -45,6 +45,23 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   "Current # of Rows" field alone and the offset width follows the heap size;
   `dense_attrs.nc` carries a 1.6 KB attribute to pin the indirect layout.
 
+**Groups of more than eight links were unreadable in netCDF-4 files**
+
+- **The Link Info message's addresses were read in the wrong order.** The
+  message (0x0002) states the fractal heap address, then the name index
+  address, and last — only when creation order is indexed — the
+  creation-order index address. `link_msg::parse_link_info` read the
+  creation-order index first, so with that flag set it took the heap address
+  for the creation-order index and the name index address for the heap.
+  netCDF-4 tracks and indexes the creation order of links in every group, and
+  libhdf5 moves a group's links into dense storage once it holds more than
+  eight, so any netCDF-4 group of nine or more variables failed with
+  `FractalHeap: bad signature`, the bytes found there being `BTHD`, the name
+  index's header. Pinned against
+  `tests/fixtures/dense_links.nc` (`ncgen -4`, netCDF-C 4.10.1 /
+  libhdf5 2.1.1): twelve variables in the root group and twelve in a
+  sub-group.
+
 ---
 
 ## [0.2.3] - 2026-08-06

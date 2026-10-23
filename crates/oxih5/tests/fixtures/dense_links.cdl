@@ -1,0 +1,63 @@
+// Source of dense_links.nc.  Regenerate with:  ncgen -4 -o dense_links.nc dense_links.cdl
+// libhdf5 moves a group's links out of its header into dense storage (a fractal heap indexed
+// by v2 B-trees) once it holds more than eight.  netCDF-4 tracks and indexes the creation order
+// of links, so the Link Info message of such a group carries all three addresses: the heap, the
+// name index and the creation-order index.  The root group and /forecast each hold twelve
+// variables.
+netcdf dense_links {
+variables:
+  int v00 ;
+  int v01 ;
+  int v02 ;
+  int v03 ;
+  int v04 ;
+  int v05 ;
+  int v06 ;
+  int v07 ;
+  int v08 ;
+  int v09 ;
+  int v10 ;
+  int v11 ;
+data:
+  v00 = 0 ;
+  v01 = 1 ;
+  v02 = 2 ;
+  v03 = 3 ;
+  v04 = 4 ;
+  v05 = 5 ;
+  v06 = 6 ;
+  v07 = 7 ;
+  v08 = 8 ;
+  v09 = 9 ;
+  v10 = 10 ;
+  v11 = 11 ;
+
+group: forecast {
+  variables:
+    float v00 ;
+    float v01 ;
+    float v02 ;
+    float v03 ;
+    float v04 ;
+    float v05 ;
+    float v06 ;
+    float v07 ;
+    float v08 ;
+    float v09 ;
+    float v10 ;
+    float v11 ;
+  data:
+    v00 = 0.5 ;
+    v01 = 1.5 ;
+    v02 = 2.5 ;
+    v03 = 3.5 ;
+    v04 = 4.5 ;
+    v05 = 5.5 ;
+    v06 = 6.5 ;
+    v07 = 7.5 ;
+    v08 = 8.5 ;
+    v09 = 9.5 ;
+    v10 = 10.5 ;
+    v11 = 11.5 ;
+  }
+}

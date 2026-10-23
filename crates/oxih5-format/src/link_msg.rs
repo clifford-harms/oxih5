@@ -24,16 +24,16 @@ pub struct ParsedLinkInfo {
 
 /// Parse a Link Info message body (HDF5 message type 0x0002).
 ///
-/// Layout (all little-endian, soo = `ctx.size_of_offsets`):
+/// Layout (all little-endian, soo = `ctx.size_of_offsets`; HDF5 spec §IV.A.2.c):
 /// ```text
 ///  0   1   version = 0
 ///  1   1   flags
 ///            bit 0: creation-order tracked
 ///            bit 1: creation-order indexed
-/// [2   8]  creation-order value (only if bit 0 set)
-/// [*   soo] B-tree v2 by creation order (only if bit 1 set)
-///  *   soo  B-tree v2 by name (u64::MAX = absent)
+/// [2   8]  maximum creation index (only if bit 0 set)
 ///  *   soo  fractal heap address (u64::MAX = absent)
+///  *   soo  B-tree v2 by name (u64::MAX = absent)
+/// [*   soo] B-tree v2 by creation order (only if bit 1 set)
 /// ```
 pub fn parse_link_info(body: &[u8], ctx: &ParseContext) -> Result<ParsedLinkInfo, OxiH5Error> {
     if body.len() < 2 {
@@ -54,20 +54,7 @@ pub fn parse_link_info(body: &[u8], ctx: &ParseContext) -> Result<ParsedLinkInfo
         pos += 8;
     }
 
-    // Optional B-tree v2 address indexed by creation order (present if bit 1 is set).
-    let creation_order_index_address = if creation_order_indexed {
-        let addr = ctx.read_offset(body, pos)?;
-        pos += ctx.size_of_offsets as usize;
-        if addr == u64::MAX {
-            None
-        } else {
-            Some(addr)
-        }
-    } else {
-        None
-    };
-
-    // Fractal heap address is always present (comes before name index per HDF5 spec §IV.A.2.a).
+    // Fractal heap address is always present, before the name index (HDF5 spec §IV.A.2.c).
     let heap_raw = ctx.read_offset(body, pos)?;
     pos += ctx.size_of_offsets as usize;
     let fractal_heap_address = if heap_raw == u64::MAX {
@@ -78,10 +65,25 @@ pub fn parse_link_info(body: &[u8], ctx: &ParseContext) -> Result<ParsedLinkInfo
 
     // B-tree v2 index by name is always present (follows the fractal heap address).
     let name_index_raw = ctx.read_offset(body, pos)?;
+    pos += ctx.size_of_offsets as usize;
     let name_index_address = if name_index_raw == u64::MAX {
         None
     } else {
         Some(name_index_raw)
+    };
+
+    // The B-tree v2 index by creation order comes last, present if bit 1 is set. netCDF-4
+    // files track and index creation order, so reading it first took the heap address for it
+    // and the name index for the heap: every group of more than eight links was unreadable.
+    let creation_order_index_address = if creation_order_indexed {
+        let addr = ctx.read_offset(body, pos)?;
+        if addr == u64::MAX {
+            None
+        } else {
+            Some(addr)
+        }
+    } else {
+        None
     };
 
     Ok(ParsedLinkInfo {
@@ -384,6 +386,23 @@ mod tests {
         assert!(info.creation_order_index_address.is_none());
         assert_eq!(info.fractal_heap_address, Some(0x3000));
         assert_eq!(info.name_index_address, Some(0x2000));
+    }
+
+    #[test]
+    fn test_parse_link_info_with_creation_order_indexed() {
+        let ctx = ParseContext::default_v0();
+        // flags = 0b11, as netCDF-4 writes a group: tracked and indexed. The creation-order
+        // index address follows the heap and name index addresses.
+        let mut body = vec![0u8, 0b11u8];
+        body.extend_from_slice(&9u64.to_le_bytes()); // maximum creation index
+        body.extend_from_slice(&0x5000u64.to_le_bytes()); // fractal heap
+        body.extend_from_slice(&0x4000u64.to_le_bytes()); // name index
+        body.extend_from_slice(&0x6000u64.to_le_bytes()); // creation-order index
+        let info = parse_link_info(&body, &ctx).unwrap();
+        assert!(info.creation_order_tracked);
+        assert_eq!(info.fractal_heap_address, Some(0x5000));
+        assert_eq!(info.name_index_address, Some(0x4000));
+        assert_eq!(info.creation_order_index_address, Some(0x6000));
     }
 
     #[test]
