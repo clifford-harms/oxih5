@@ -62,6 +62,20 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   libhdf5 2.1.1): twelve variables in the root group and twelve in a
   sub-group.
 
+**Compound datatypes written by netCDF-C were rejected**
+
+- **A version 3 compound's member offsets were read as four bytes each.**
+  Version 3 of the datatype message states each member's byte offset in as few
+  bytes as the compound's size needs — one byte for a compound shorter than
+  256 bytes — where versions 1 and 2 use four. `datatype::parse_compound` read
+  four always, so every member after the first was parsed from the wrong
+  position, and the dataset failed with whatever error the misread bytes led
+  to (an unsupported datatype class, an out-of-bounds opaque tag). netCDF-C
+  writes its compound types in version 3. The offset is now read in the width
+  the version and the compound's size give. Pinned against
+  `tests/fixtures/compound_v3.nc` (`ncgen -4`, netCDF-C 4.10.1 /
+  libhdf5 2.1.1).
+
 ---
 
 ## [0.2.3] - 2026-08-06

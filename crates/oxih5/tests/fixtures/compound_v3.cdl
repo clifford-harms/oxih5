@@ -1,0 +1,18 @@
+// Source of compound_v3.nc.  Regenerate with:  ncgen -4 -o compound_v3.nc compound_v3.cdl
+// netCDF-C writes a compound as a version 3 datatype message, in which each member's byte
+// offset takes as few bytes as the compound's size needs: one byte here, the compound being
+// 16 bytes long.
+netcdf compound_v3 {
+types:
+  compound obs_t {
+    short station ;
+    float temperature ;
+    double pressure ;
+  } ;
+dimensions:
+  n = 3 ;
+variables:
+  obs_t obs(n) ;
+data:
+  obs = {1, 20.5, 1013.25}, {2, 21.5, 1012}, {3, 19, 1009.5} ;
+}

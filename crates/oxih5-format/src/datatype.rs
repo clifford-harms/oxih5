@@ -239,9 +239,21 @@ pub fn parse_datatype_consuming(body: &[u8], depth: usize) -> Result<(Dtype, usi
 fn parse_compound(
     body: &[u8],
     version: u8,
-    _struct_size: usize,
+    struct_size: usize,
     depth: usize,
 ) -> Result<(Dtype, usize), OxiH5Error> {
+    // Version 3 states each member's offset in as few bytes as the compound's size needs, as
+    // netCDF-C writes its compounds.
+    let offset_bytes = if version >= 3 {
+        match struct_size {
+            0..=0xFF => 1,
+            0x100..=0xFFFF => 2,
+            0x1_0000..=0xFF_FFFF => 3,
+            _ => 4,
+        }
+    } else {
+        4
+    };
     // Number of members = (body[1] | (body[2]<<8) | (body[3]<<16)) — 24-bit LE
     let nmembers = (body[1] as usize) | ((body[2] as usize) << 8) | ((body[3] as usize) << 16);
 
@@ -254,13 +266,16 @@ fn parse_compound(
         pos += name_consumed;
 
         // Byte offset within compound (4 bytes for v1/v2, variable for v3)
-        if pos + 4 > body.len() {
+        if pos + offset_bytes > body.len() {
             return Err(OxiH5Error::Format(
                 "compound: truncated at member byte-offset".into(),
             ));
         }
-        let member_offset = read_u32_le(body, pos)? as usize;
-        pos += 4;
+        let member_offset = body[pos..pos + offset_bytes]
+            .iter()
+            .rev()
+            .fold(0_usize, |offset, &byte| (offset << 8) | usize::from(byte));
+        pos += offset_bytes;
 
         if version == 1 {
             // Version 1: after byte_offset (4), skip the per-member legacy dimensionality info:
