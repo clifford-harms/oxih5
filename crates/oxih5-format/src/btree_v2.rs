@@ -8,6 +8,134 @@ const UNDEF: u64 = u64::MAX;
 const MAX_DEPTH: u16 = 64;
 
 // ---------------------------------------------------------------------------
+// Child pointers of internal nodes
+// ---------------------------------------------------------------------------
+
+/// Bytes a node spends outside its records and child pointers: signature (4),
+/// version (1), type (1) and checksum (4).
+const NODE_OVERHEAD: u64 = 10;
+
+/// Byte width of a file address, fixed at eight as everywhere in this module.
+const ADDRESS_LEN: usize = 8;
+
+/// The layout of the child pointers in a tree's internal nodes.
+///
+/// Beside each child's address an internal node keeps the number of records
+/// in that child and, above the lowest internal level, the number of records
+/// in the child's whole subtree.  HDF5 writes each count in as few bytes as
+/// the largest value the tree's node size allows (specification III.A.2,
+/// "Version 2 B-tree Internal Node"; libhdf5 `H5B2__hdr_init`), so the widths
+/// follow from the header's node size and record size.  A 512-byte node of
+/// 13-byte records holds at most 38, a count written in one byte: reading two
+/// puts every pointer after the first a byte out of place.
+#[derive(Debug, Clone)]
+struct ChildPointers {
+    /// Bytes of "records in the child": what the fullest leaf's count needs.
+    count_len: usize,
+    /// Bytes of "records below the child", by the child's depth.  A leaf
+    /// child (index 0) has no such field.
+    total_len: Vec<usize>,
+}
+
+/// One decoded child pointer.
+#[derive(Debug, Clone, Copy)]
+struct Child {
+    address: u64,
+    num_records: u16,
+}
+
+impl ChildPointers {
+    /// The widths for a tree of `depth` whose header states `node_size` and
+    /// `record_size`.  A tree that is a single leaf has no child pointers and
+    /// its node size is not looked at.
+    fn of(node_size: u32, record_size: u16, depth: u16) -> Result<Self, OxiH5Error> {
+        if depth == 0 {
+            return Ok(Self {
+                count_len: 0,
+                total_len: Vec::new(),
+            });
+        }
+        let node = u64::from(node_size);
+        let record = u64::from(record_size);
+        let too_small = || {
+            OxiH5Error::Format(format!(
+                "BTHD: node size {node_size} holds no record of {record_size} bytes"
+            ))
+        };
+        if record == 0 {
+            return Err(too_small());
+        }
+        let leaf_records = node.saturating_sub(NODE_OVERHEAD) / record;
+        if leaf_records == 0 {
+            return Err(too_small());
+        }
+        let count_len = bytes_to_hold(leaf_records);
+        let mut total_len = vec![0usize];
+        // The most records a subtree rooted one level down can hold.
+        let mut below = leaf_records;
+        for _ in 1..depth {
+            let pointer = (ADDRESS_LEN + count_len + total_len[total_len.len() - 1]) as u64;
+            let records = node.saturating_sub(NODE_OVERHEAD + pointer) / (record + pointer);
+            if records == 0 {
+                return Err(too_small());
+            }
+            below = (records + 1).saturating_mul(below).saturating_add(records);
+            total_len.push(bytes_to_hold(below));
+        }
+        Ok(Self {
+            count_len,
+            total_len,
+        })
+    }
+
+    /// Bytes of one child pointer in an internal node at `depth`.
+    fn len(&self, depth: u16) -> usize {
+        let total = usize::from(depth)
+            .checked_sub(1)
+            .and_then(|child_depth| self.total_len.get(child_depth))
+            .copied()
+            .unwrap_or(0);
+        ADDRESS_LEN + self.count_len + total
+    }
+
+    /// The child pointer written at `offset`.
+    fn read(&self, file_data: &[u8], offset: usize) -> Result<Child, OxiH5Error> {
+        let address = read_u64_le(file_data, offset)?;
+        let count = read_uint_le(file_data, offset + ADDRESS_LEN, self.count_len)?;
+        let num_records = u16::try_from(count).map_err(|_| {
+            OxiH5Error::Format(format!("BTIN: a child of {count} records is not read"))
+        })?;
+        Ok(Child {
+            address,
+            num_records,
+        })
+    }
+}
+
+/// Bytes HDF5 uses for a count that can reach `limit` (libhdf5
+/// `H5VM_limit_enc_size`).
+fn bytes_to_hold(limit: u64) -> usize {
+    (limit.max(1).ilog2() / 8 + 1) as usize
+}
+
+/// A little-endian unsigned integer of `len` bytes, eight at most.
+fn read_uint_le(data: &[u8], offset: usize, len: usize) -> Result<u64, OxiH5Error> {
+    let bytes = offset
+        .checked_add(len)
+        .and_then(|end| data.get(offset..end))
+        .ok_or_else(|| {
+            OxiH5Error::Format(format!(
+                "read_uint_le: {len} bytes at {offset} out of bounds (len={})",
+                data.len()
+            ))
+        })?;
+    Ok(bytes
+        .iter()
+        .rev()
+        .fold(0u64, |value, byte| (value << 8) | u64::from(*byte)))
+}
+
+// ---------------------------------------------------------------------------
 // Heap-ID indices: group links (type 5) and dense attributes (types 8 and 9)
 // ---------------------------------------------------------------------------
 
@@ -134,7 +262,7 @@ fn parse_heap_id_index(
         )));
     }
 
-    let _node_size = read_u32_le(file_data, base + 6)?;
+    let node_size = read_u32_le(file_data, base + 6)?;
     let record_size = read_u16_le(file_data, base + 10)?;
     let tree_depth = read_u16_le(file_data, base + 12)?;
 
@@ -165,7 +293,12 @@ fn parse_heap_id_index(
         depth: tree_depth,
         num_records: root_nrecords,
     };
-    parse_heap_id_node(file_data, root, layout, &mut heap_ids, 0)?;
+    let pointers = ChildPointers::of(node_size, record_size, tree_depth)?;
+    let tree = HeapIdTree {
+        layout,
+        pointers: &pointers,
+    };
+    parse_heap_id_node(file_data, root, tree, &mut heap_ids, 0)?;
 
     Ok(heap_ids)
 }
@@ -178,6 +311,14 @@ struct IndexNode {
     num_records: u16,
 }
 
+/// What every node of one heap-ID index shares: its records' layout and its
+/// child pointers' widths.
+#[derive(Debug, Clone, Copy)]
+struct HeapIdTree<'a> {
+    layout: HeapIdRecord,
+    pointers: &'a ChildPointers,
+}
+
 /// Recursive traversal of a heap-ID index node.
 ///
 /// Leaf nodes (BTLF, depth=0): collect the heap ID of every record.
@@ -185,10 +326,11 @@ struct IndexNode {
 fn parse_heap_id_node(
     file_data: &[u8],
     node: IndexNode,
-    layout: HeapIdRecord,
+    tree: HeapIdTree<'_>,
     heap_ids: &mut Vec<Vec<u8>>,
     recursion: u16,
 ) -> Result<(), OxiH5Error> {
+    let layout = tree.layout;
     let label = format!("BTreeV2 type {} index", layout.record_type);
     if recursion > MAX_DEPTH {
         return Err(OxiH5Error::Format(format!(
@@ -237,6 +379,19 @@ fn parse_heap_id_node(
         .checked_add(record_count * rs)
         .ok_or_else(|| OxiH5Error::Format(format!("{label}: record range overflow")))?;
 
+    let heap_id = |i: usize| -> Result<Vec<u8>, OxiH5Error> {
+        let id_off = records_start + i * rs + layout.heap_id_offset;
+        let id_end = id_off + layout.heap_id_len;
+        file_data
+            .get(id_off..id_end)
+            .map(<[u8]>::to_vec)
+            .ok_or_else(|| {
+                OxiH5Error::Format(format!(
+                    "{label}: node at {base:#x} record {i} heap_id out of bounds"
+                ))
+            })
+    };
+
     if node.depth == 0 {
         // ---------- Leaf node (BTLF) ----------
         if records_end > file_data.len() {
@@ -247,20 +402,12 @@ fn parse_heap_id_node(
         }
 
         for i in 0..record_count {
-            let id_off = records_start + i * rs + layout.heap_id_offset;
-            let id_end = id_off + layout.heap_id_len;
-            let id_bytes = file_data.get(id_off..id_end).ok_or_else(|| {
-                OxiH5Error::Format(format!(
-                    "{label}: leaf at {base:#x} record {i} heap_id out of bounds"
-                ))
-            })?;
-            heap_ids.push(id_bytes.to_vec());
+            heap_ids.push(heap_id(i)?);
         }
     } else {
         // ---------- Internal node (BTIN) ----------
         let child_count = record_count + 1;
-        // Each child pointer: address(8) + num_records_in_child(2) — same as chunk tree.
-        let child_ptr_size = 8 + 2;
+        let child_ptr_size = tree.pointers.len(node.depth);
 
         let children_end = records_end
             .checked_add(child_count * child_ptr_size)
@@ -274,16 +421,23 @@ fn parse_heap_id_node(
         }
 
         for c in 0..child_count {
-            let ptr_off = records_end + c * child_ptr_size;
+            let pointer = tree
+                .pointers
+                .read(file_data, records_end + c * child_ptr_size)?;
             let child = IndexNode {
-                address: read_u64_le(file_data, ptr_off)?,
+                address: pointer.address,
                 depth: node.depth - 1,
-                num_records: read_u16_le(file_data, ptr_off + 8)?,
+                num_records: pointer.num_records,
             };
-            if child.address == UNDEF {
-                continue;
+            if child.address != UNDEF {
+                parse_heap_id_node(file_data, child, tree, heap_ids, recursion + 1)?;
             }
-            parse_heap_id_node(file_data, child, layout, heap_ids, recursion + 1)?;
+            // An internal node's records are the tree's own, each sorting
+            // between the children either side of it: not copies of leaf
+            // records, so leaving them out loses one entry a split.
+            if c < record_count {
+                heap_ids.push(heap_id(c)?);
+            }
         }
     }
 
@@ -373,7 +527,7 @@ impl BTreeV2 {
             )));
         }
 
-        let _node_size = read_u32_le(file_data, base + 6)?;
+        let node_size = read_u32_le(file_data, base + 6)?;
         let record_size = read_u16_le(file_data, base + 10)?;
         let tree_depth = read_u16_le(file_data, base + 12)?;
 
@@ -382,6 +536,7 @@ impl BTreeV2 {
                 "BTHD: tree depth {tree_depth} exceeds maximum {MAX_DEPTH}"
             )));
         }
+        let pointers = ChildPointers::of(node_size, record_size, tree_depth)?;
 
         let root_addr = read_u64_le(file_data, base + 16)?;
         let root_nrecords = read_u16_le(file_data, base + 24)?;
@@ -403,6 +558,7 @@ impl BTreeV2 {
             btree_type,
             ndims,
             geom,
+            &pointers,
             &mut records,
             0,
         )?;
@@ -434,6 +590,7 @@ fn parse_node(
     btree_type: u8,
     ndims: usize,
     geom: &ChunkGeometry<'_>,
+    pointers: &ChildPointers,
     records: &mut Vec<ChunkRecord>,
     recursion: u16,
 ) -> Result<(), OxiH5Error> {
@@ -501,18 +658,10 @@ fn parse_node(
         // ---------- Internal node (BTIN) ----------
         // Layout: sig(4) + ver(1) + type(1)
         //       + records(num_records * record_size)
-        //       + child_pointers((num_records+1) * (8 + child_nrecords_size))
+        //       + child_pointers((num_records+1) * pointer size, see ChildPointers)
         //       + checksum(4)
-        //
-        // child_nrecords_size: enough bytes to hold max records per child.
-        // For simplicity we handle the common case where the child record count
-        // fits in a u16 (2 bytes).  HDF5 spec says it varies but 2 bytes covers
-        // most practical files.
         let child_count = record_count + 1;
-
-        // Each child pointer: address(8) + num_records_in_child(variable).
-        // We'll attempt to read each child's record count as u16 LE.
-        let child_ptr_size = 8 + 2; // address + 2-byte record count (common case)
+        let child_ptr_size = pointers.len(depth);
 
         let records_end = records_start
             .checked_add(record_count * rs)
@@ -530,26 +679,35 @@ fn parse_node(
 
         // Parse child pointers.
         for c in 0..child_count {
-            let ptr_off = records_end + c * child_ptr_size;
-            let child_addr = read_u64_le(file_data, ptr_off)?;
-            let child_nrecords = read_u16_le(file_data, ptr_off + 8)?;
+            let child = pointers.read(file_data, records_end + c * child_ptr_size)?;
+            let (child_addr, child_nrecords) = (child.address, child.num_records);
 
-            if child_addr == UNDEF {
-                continue;
+            if child_addr != UNDEF {
+                parse_node(
+                    file_data,
+                    child_addr,
+                    depth - 1,
+                    child_nrecords,
+                    record_size,
+                    btree_type,
+                    ndims,
+                    geom,
+                    pointers,
+                    records,
+                    recursion + 1,
+                )?;
             }
-
-            parse_node(
-                file_data,
-                child_addr,
-                depth - 1,
-                child_nrecords,
-                record_size,
-                btree_type,
-                ndims,
-                geom,
-                records,
-                recursion + 1,
-            )?;
+            // An internal node's records are chunks of their own, each
+            // sorting between the children either side of it.
+            if c < record_count {
+                let r_off = records_start + c * rs;
+                records.push(parse_chunk_record(
+                    &file_data[r_off..r_off + rs],
+                    btree_type,
+                    ndims,
+                    geom,
+                )?);
+            }
         }
     }
 
@@ -875,5 +1033,85 @@ mod tests {
             parse_attr_creation_order_index(&buf, 0).unwrap(),
             vec![id.to_vec()]
         );
+    }
+
+    /// One 13-byte creation-order record whose heap ID is `n` in every byte.
+    fn creation_order_record(n: u8) -> Vec<u8> {
+        let mut record = vec![n; 8];
+        record.push(0);
+        record.extend_from_slice(&u32::from(n).to_le_bytes());
+        record
+    }
+
+    /// Writes a node of `records` at `at` and returns the offset after them.
+    fn write_node(buf: &mut [u8], at: usize, signature: &[u8; 4], records: &[Vec<u8>]) -> usize {
+        buf[at..at + 4].copy_from_slice(signature);
+        buf[at + 5] = 9;
+        let mut pos = at + 6;
+        for record in records {
+            buf[pos..pos + record.len()].copy_from_slice(record);
+            pos += record.len();
+        }
+        pos
+    }
+
+    /// A header at offset 0 for a creation-order index of 512-byte nodes.
+    fn creation_order_header(buf: &mut [u8], depth: u16, root: u64, root_records: u16) {
+        buf[0..4].copy_from_slice(b"BTHD");
+        buf[5] = 9;
+        buf[6..10].copy_from_slice(&512u32.to_le_bytes());
+        buf[10..12].copy_from_slice(&13u16.to_le_bytes());
+        buf[12..14].copy_from_slice(&depth.to_le_bytes());
+        buf[16..24].copy_from_slice(&root.to_le_bytes());
+        buf[24..26].copy_from_slice(&root_records.to_le_bytes());
+    }
+
+    /// An object of more than 38 attributes: libhdf5 splits the 512-byte leaf
+    /// and writes a root of one record over two leaves.  Each child pointer is
+    /// nine bytes there, the count in ONE byte, since no leaf holds more than
+    /// 38.  Read as ten, the second address came out as
+    /// `0x2500000000000013`: the first address's high bytes under the second
+    /// leaf's 37 records.
+    #[test]
+    fn a_root_over_two_leaves_reads_one_byte_counts() {
+        let mut buf = vec![0u8; 0x1800];
+        creation_order_header(&mut buf, 1, 0x400, 1);
+        let pointers = write_node(&mut buf, 0x400, b"BTIN", &[creation_order_record(3)]);
+        for (i, (address, count)) in [(0x1000u64, 2u8), (0x1300, 2)].into_iter().enumerate() {
+            let at = pointers + i * 9;
+            buf[at..at + 8].copy_from_slice(&address.to_le_bytes());
+            buf[at + 8] = count;
+        }
+        write_node(
+            &mut buf,
+            0x1000,
+            b"BTLF",
+            &[creation_order_record(1), creation_order_record(2)],
+        );
+        write_node(
+            &mut buf,
+            0x1300,
+            b"BTLF",
+            &[creation_order_record(4), creation_order_record(5)],
+        );
+        let ids = parse_attr_creation_order_index(&buf, 0).unwrap();
+        // The root's own record is the third attribute, not a copy of one in
+        // a leaf.
+        let expected: Vec<Vec<u8>> = (1..=5).map(|n| vec![n; 8]).collect();
+        assert_eq!(ids, expected);
+    }
+
+    /// The widths libhdf5 computes: 38 records a leaf of 13-byte records in
+    /// 512 bytes (one byte); 22 a node above the leaves, so 896 below one of
+    /// its parents' children (two bytes more in a pointer two levels up).
+    #[test]
+    fn child_pointer_widths_follow_the_node_size() {
+        let pointers = ChildPointers::of(512, 13, 2).unwrap();
+        assert_eq!((pointers.len(1), pointers.len(2)), (9, 11));
+        // A chunk index's 2048-byte nodes of 40-byte records: 50 a leaf.
+        assert_eq!(ChildPointers::of(2048, 40, 1).unwrap().len(1), 9);
+        // 4096-byte nodes of 8-byte records hold 510 a leaf: two bytes.
+        assert_eq!(ChildPointers::of(4096, 8, 1).unwrap().len(1), 10);
+        assert!(ChildPointers::of(8, 13, 1).is_err());
     }
 }

@@ -76,6 +76,30 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `tests/fixtures/compound_v3.nc` (`ncgen -4`, netCDF-C 4.10.1 /
   libhdf5 2.1.1).
 
+**Version 2 B-trees of more than one node were unreadable**
+
+- **An internal node's child pointers were read with two-byte record counts.**
+  Beside each child's address an internal node keeps the number of records in
+  that child and, above the lowest internal level, the number in the child's
+  whole subtree. libhdf5 writes each count in as few bytes as the largest
+  value the tree's node size allows (`H5B2__hdr_init`): one byte for the
+  512-byte nodes of attribute and link indices. Both readers in
+  `btree_v2` read the address and a two-byte count, so the second child
+  pointer was read a byte out of place and the walk failed with an error
+  such as `BTreeV2 type 9 index: node at 0x2500000000000013 truncated`, the
+  address being the next pointer's high bytes under this one's count. This
+  hit any
+  object of more than 38 attributes (29 where only names are indexed), any
+  group of more than 45 links, and any chunked dataset whose v2 B-tree index
+  has more than one node. The widths now follow the header's node size and
+  record size.
+- **An internal node's own records were skipped.** They are entries of their
+  own, each sorting between the children either side of it, not copies of
+  leaf records. Records are now gathered in order, a node's own between its
+  children. Pinned against `tests/fixtures/btree_v2_internal.nc` (`ncgen -4`,
+  netCDF-C 4.10.1 / libhdf5 2.1.1): a variable of 50 attributes and a group
+  of 60 variables.
+
 ---
 
 ## [0.2.3] - 2026-08-06
