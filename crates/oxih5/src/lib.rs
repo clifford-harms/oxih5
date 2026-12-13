@@ -59,6 +59,7 @@ mod links;
 
 mod file;
 pub use file::File;
+pub use reader::DatasetHeader;
 
 mod group_handle;
 pub use group_handle::Group;

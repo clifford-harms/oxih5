@@ -315,6 +315,59 @@ pub(crate) fn read_dataset_from_object_header(
     })
 }
 
+/// What a dataset's object header says before any of its data is read: its
+/// dataspace and its datatype.
+///
+/// Returned by [`File::dataset_header`](crate::File::dataset_header) and
+/// [`File::dataset_header_at`](crate::File::dataset_header_at).
+#[derive(Debug, Clone)]
+pub struct DatasetHeader {
+    /// Current shape in elements; empty for a scalar.
+    pub shape: Vec<usize>,
+    /// Element datatype.
+    pub dtype: Dtype,
+    /// Maximum dimensions from the dataspace, if it carries them; `u64::MAX`
+    /// (`H5S_UNLIMITED`) marks an axis that is extendable without bound.
+    pub max_dims: Option<Vec<u64>>,
+}
+
+impl DatasetHeader {
+    /// `true` when any axis is extendable without bound (`H5S_UNLIMITED`).
+    pub fn is_unlimited(&self) -> bool {
+        self.max_dims
+            .as_ref()
+            .is_some_and(|md| md.contains(&u64::MAX))
+    }
+}
+
+/// Parses only the dataspace and datatype messages of the dataset whose object
+/// header is at `header_addr`, touching no data pages.
+pub(crate) fn read_dataset_header(
+    file_data: &[u8],
+    header_addr: u64,
+    name: &str,
+) -> Result<DatasetHeader, OxiH5Error> {
+    let ds_messages = header::parse_messages(file_data, header_addr)?;
+    let mut dataspace = None;
+    let mut datatype = None;
+    for msg in &ds_messages {
+        match msg.msg_type {
+            0x0001 => dataspace = Some(message::parse_dataspace(&msg.data)?),
+            0x0003 => datatype = Some(message::parse_datatype(&msg.data)?),
+            _ => {}
+        }
+    }
+    let dsp = dataspace
+        .ok_or_else(|| OxiH5Error::Format(format!("no dataspace message in dataset '{name}'")))?;
+    let dtp = datatype
+        .ok_or_else(|| OxiH5Error::Format(format!("no datatype message in dataset '{name}'")))?;
+    Ok(DatasetHeader {
+        shape: dsp.dims.iter().map(|&d| d as usize).collect(),
+        dtype: dtp.dtype,
+        max_dims: dsp.max_dims.clone(),
+    })
+}
+
 /// Core dataset-reading logic: finds `name` within `group`, parses its object
 /// header, and assembles a [`Dataset`].
 ///

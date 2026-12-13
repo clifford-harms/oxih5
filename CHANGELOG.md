@@ -9,6 +9,17 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [0.2.4] - Unreleased
 
+### Added
+
+- **`File::dataset_header` and `File::dataset_header_at`: a dataset's shape
+  and type without its values.** `File::dataset` reads the whole dataset to
+  answer what shape it has. The two new methods parse only the dataspace and
+  datatype messages of the object header and return a `DatasetHeader`
+  (`shape`, `dtype`, `max_dims`, `is_unlimited()`), so the cost of asking does
+  not grow with the dataset, and on a mapped file no data page is touched.
+  Checked against the full read on every dataset of every fixture, and on a
+  file whose values have been cut off.
+
 ## [0.2.3] - 2026-08-06
 
 ### Fixed

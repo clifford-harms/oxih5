@@ -9,9 +9,11 @@ use oxih5_format::superblock::SuperblockExtension;
 use oxih5_format::{header, superblock, ChunkIndexCache};
 
 use crate::links::GroupRef;
+use crate::reader::DatasetHeader;
 use crate::reader::{
     find_symbol_table_addresses, navigate_to_group, read_attributes_from_header,
-    read_dataset_from_group, read_dataset_from_object_header, resolve_header_address_in,
+    read_dataset_from_group, read_dataset_from_object_header, read_dataset_header,
+    resolve_header_address_in,
 };
 use crate::slicing::{read_dataset_hyperslab_internal, read_dataset_slice_lazy};
 use crate::{AttrView, DimSelection, FileData, FileInfo, Group, Hyperslab, ObjectKind};
@@ -321,6 +323,37 @@ impl File {
             )?;
             Ok(ObjectKind::Dataset(ds))
         }
+    }
+
+    /// The shape and type of the dataset at `path`, read from its object
+    /// header alone.
+    ///
+    /// Unlike [`File::dataset`] this reads none of the dataset's values, so
+    /// its cost does not grow with the dataset's size, and on a handle from
+    /// [`File::open_mmap`] no data page is touched.  Links are followed as
+    /// [`File::dataset`] follows them.
+    pub fn dataset_header(&self, path: &str) -> Result<DatasetHeader, OxiH5Error> {
+        let normalized = path.trim_start_matches('/');
+        let mut parts: Vec<&str> = normalized.split('/').filter(|s| !s.is_empty()).collect();
+        let dataset_name = parts
+            .pop()
+            .ok_or_else(|| OxiH5Error::NotFound(path.to_string()))?;
+        let parent = navigate_to_group(&self.data, GroupRef::root(&self.data)?, &parts)?;
+        let address =
+            resolve_header_address_in(&self.data, parent, dataset_name, &self.source_dir)?;
+        read_dataset_header(&self.data, address, dataset_name)
+    }
+
+    /// The shape and type of the dataset whose object header is at `addr`,
+    /// read from that header alone.
+    ///
+    /// The header-only counterpart of [`File::dataset_at`]; see
+    /// [`File::dataset_header`].
+    pub fn dataset_header_at(&self, addr: u64) -> Result<DatasetHeader, OxiH5Error> {
+        if addr == u64::MAX {
+            return Err(OxiH5Error::NotFound("undefined object reference".into()));
+        }
+        read_dataset_header(&self.data, addr, &format!("@{addr:#x}"))
     }
 
     /// Resolve an object reference directly to a `Dataset`.
