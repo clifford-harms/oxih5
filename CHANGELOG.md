@@ -33,6 +33,17 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   already open (from `oxih5::map_file`, for instance) according to the
   NetCDF-4 conventions.
 
+- **Chunk index resolution is public: `oxih5_format::chunked::{chunk_records,
+  ChunkIndexQuery, index_of}`, with `File::bytes`.** The one function that
+  turns a chunked layout into its chunk records — v1 and v2 B-trees, fixed
+  and extensible arrays, single-chunk and implicit — was crate-private, so a
+  caller that wanted to know where a dataset's chunks are had to reimplement
+  it. With it public, and `File::bytes` giving the bytes the handle holds, a
+  caller can list a dataset's chunks (address, stored size, filter mask,
+  offset) and read them itself: with positioned reads instead of through the
+  mapping, for instance, or one chunk at a time. Checked by assembling a
+  dataset of each index kind from its chunk records.
+
 ### Changed
 
 - **`oxinetcdf` resolves a file from its object headers alone.** To learn a

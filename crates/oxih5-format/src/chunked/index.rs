@@ -61,7 +61,7 @@ impl<'a> DatasetShape<'a> {
 /// three readers (`read_chunked`, `read_chunked_slice`,
 /// `read_chunked_hyperslab`), which previously each carried their own copy of
 /// the resolution logic.
-pub(crate) struct ChunkIndexQuery<'a> {
+pub struct ChunkIndexQuery<'a> {
     pub index: ChunkIndex,
     /// Index root address, or chunk data address for single-chunk / implicit.
     pub index_address: u64,
@@ -79,12 +79,12 @@ pub(crate) struct ChunkIndexQuery<'a> {
     pub single_chunk: Option<SingleChunkInfo>,
 }
 /// Translate oxih5's internal `index_type` discriminant (as stored in
-/// [`LayoutInfo::Chunked`]) into a [`ChunkIndex`].
+/// [`LayoutInfo::Chunked`](crate::message::LayoutInfo::Chunked)) into a [`ChunkIndex`].
 ///
 /// These numbers are *this crate's* convention and deliberately differ from the
 /// HDF5 on-disk indexing-type values; `message::parse_layout` performs that
 /// translation when decoding a version-4 layout message.
-pub(crate) fn index_of(index_type: u8, whose: &str) -> Result<ChunkIndex, OxiH5Error> {
+pub fn index_of(index_type: u8, whose: &str) -> Result<ChunkIndex, OxiH5Error> {
     match index_type {
         0 => Ok(ChunkIndex::BTreeV1),
         1 => Ok(ChunkIndex::FixedArray),
@@ -257,7 +257,7 @@ fn implicit_records(q: &ChunkIndexQuery<'_>) -> Result<Vec<ChunkRecord>, OxiH5Er
 /// has no chunks allocated yet (nothing was ever written to it).  That is not
 /// an error — libhdf5 reads such a dataset as all fill value — so it yields an
 /// empty record list and the caller's fill-initialised buffer stands.
-pub(crate) fn chunk_records(
+pub fn chunk_records(
     file_data: &[u8],
     q: &ChunkIndexQuery<'_>,
     cache: Option<&ChunkIndexCache>,

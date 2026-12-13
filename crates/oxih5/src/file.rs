@@ -72,6 +72,15 @@ impl File {
         })
     }
 
+    /// The file's bytes as this handle holds them: the heap copy made by
+    /// [`File::open`], or the mapping made by [`File::open_mmap`].
+    ///
+    /// With the parsers of `oxih5-format` a caller can read object headers and
+    /// chunk indices from this slice without a second copy of the file.
+    pub fn bytes(&self) -> &[u8] {
+        &self.data
+    }
+
     /// List all top-level dataset names in the root group.
     ///
     /// Note: this only lists datasets at the root level, not those inside nested groups.
