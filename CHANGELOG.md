@@ -28,6 +28,24 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   has been renamed over its path in the meantime. `open_mmap` now opens the
   path and calls `map_file`.
 
+- **`NcFile::open_mmap` and `NcFile::from_h5`.** `open_mmap` opens a NetCDF-4
+  file through `oxih5::open_mmap`; `from_h5` reads an `oxih5::File` that is
+  already open (from `oxih5::map_file`, for instance) according to the
+  NetCDF-4 conventions.
+
+### Changed
+
+- **`oxinetcdf` resolves a file from its object headers alone.** To learn a
+  variable's shape and type, and a dimension's length, the resolver called
+  `File::dataset` / `File::dataset_at`, which read every value of every
+  variable. With the copies `NcFile::open` makes of the file, opening a 7 GB
+  file and resolving its root group took 22 seconds and 21 GB of memory
+  before one value had been asked for. The resolver now uses
+  `File::dataset_header` / `dataset_header_at`. A variable whose values could
+  not be read was also left out of the group without a word; it is now listed,
+  and the error comes when its values are read. Pinned by resolving
+  `prefix_021_basic.nc` with the values of one variable cut off.
+
 ## [0.2.3] - 2026-08-06
 
 ### Fixed

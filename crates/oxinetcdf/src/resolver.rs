@@ -219,7 +219,8 @@ pub fn resolve_group_deep(
         }
 
         let full_path = build_path(group_path, ds_name);
-        let ds = match file.dataset(&full_path) {
+        // The object header alone: a variable's shape and type never need its data.
+        let ds = match file.dataset_header(&full_path) {
             Ok(d) => d,
             Err(_) => continue,
         };
@@ -479,7 +480,7 @@ fn dim_scale_len_and_unlim(
     full_path: &str,
     sentinel_len: Option<u64>,
 ) -> (u64, bool) {
-    match file.dataset(full_path) {
+    match file.dataset_header(full_path) {
         Ok(ds) => (
             ds.shape.first().copied().unwrap_or(0) as u64,
             ds.is_unlimited(),
@@ -829,8 +830,8 @@ fn lazy_resolve_dim_addr(
         .unwrap_or_default();
     let name = parse_dim_name_from_hdf5(&name_raw);
 
-    // Load dataset for shape + unlimited detection.
-    let ds = file.dataset_at(addr)?;
+    // The object header alone gives the shape and the unlimited flag.
+    let ds = file.dataset_header_at(addr)?;
     let size = ds.shape.first().copied().unwrap_or(0) as u64;
     let is_unlimited = ds.is_unlimited();
 

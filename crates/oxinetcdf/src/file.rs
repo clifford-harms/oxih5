@@ -176,6 +176,27 @@ impl NcFile {
         Ok(Self { h5 })
     }
 
+    /// Open a NetCDF-4 file by path through a read-only memory mapping.
+    ///
+    /// Unlike [`NcFile::open`], which reads the whole file into memory, this
+    /// pages in only what is read: resolving the root group touches object
+    /// headers alone, and reading a variable touches that variable's data.
+    /// The file must not be modified for the lifetime of the handle (see
+    /// `oxih5::open_mmap`).
+    pub fn open_mmap<P: AsRef<std::path::Path>>(path: P) -> Result<Self, NcError> {
+        let h5 = H5File::open_mmap(path)?;
+        Ok(Self { h5 })
+    }
+
+    /// Read an HDF5 file that is already open according to the NetCDF-4
+    /// conventions.
+    ///
+    /// For a handle obtained some other way than by path, such as
+    /// `oxih5::map_file` over an open descriptor.
+    pub fn from_h5(h5: H5File) -> Self {
+        Self { h5 }
+    }
+
     /// Resolve and return the root group with all dimensions, variables, and
     /// recursively resolved sub-groups.
     ///
