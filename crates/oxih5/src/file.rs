@@ -45,6 +45,19 @@ impl File {
         crate::open_mmap(path)
     }
 
+    /// Map an HDF5 file that is already open, read-only, for reading.
+    ///
+    /// The mapping is of the file `file` refers to, even if another file has
+    /// been renamed over its path since it was opened.  `source_dir` is the
+    /// directory that relative external links resolve against.  The file must
+    /// not be modified externally for the lifetime of this handle.
+    pub fn map_file(
+        file: &std::fs::File,
+        source_dir: std::path::PathBuf,
+    ) -> Result<Self, OxiH5Error> {
+        crate::map_file(file, source_dir)
+    }
+
     /// Open an HDF5 file from in-memory bytes (for testing and fuzzing).
     ///
     /// The provided bytes are copied into a heap-allocated `Arc<Vec<u8>>` and

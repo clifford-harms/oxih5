@@ -309,7 +309,8 @@ cargo +nightly fuzz run fuzz_vlen_values
 - Pure Rust default features: no libhdf5 FFI, no C/C++ dependencies in the
   default build.
 - `#![forbid(unsafe_code)]` on `oxih5-core`; `#[deny(unsafe_code)]` on the
-  facade (only `open_mmap` uses `unsafe` for the mmap call, documented).
+  facade (only `map_file`, which `open_mmap` calls, uses `unsafe` for the mmap
+  call, documented).
 - DEFLATE via `oxiarc-deflate` (COOLJAPAN policy; never flate2/miniz/zlib-ng).
 - SZIP via `oxiarc-szip` (feature-gated; COOLJAPAN policy).
 - HDF5 FFI crates banned workspace-wide via `deny.toml`.

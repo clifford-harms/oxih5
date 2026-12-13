@@ -20,6 +20,14 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   Checked against the full read on every dataset of every fixture, and on a
   file whose values have been cut off.
 
+- **`oxih5::map_file` / `File::map_file`: map a file that is already open.**
+  `open_mmap` opens a path and maps what it finds there. A caller that has
+  already opened the file — to check its size and modification time before
+  trusting a cache, or because it was handed a descriptor and no path — can
+  now map that same file: the mapping follows the open file, even if another
+  has been renamed over its path in the meantime. `open_mmap` now opens the
+  path and calls `map_file`.
+
 ## [0.2.3] - 2026-08-06
 
 ### Fixed

@@ -168,10 +168,25 @@ pub fn open_mmap<P: AsRef<std::path::Path>>(path: P) -> Result<File, OxiH5Error>
         .map(|p| p.to_path_buf())
         .unwrap_or_else(|| std::path::PathBuf::from("."));
     let file = std::fs::File::open(path)?;
+    map_file(&file, source_dir)
+}
+
+/// Map an HDF5 file that is already open, read-only, for reading.
+///
+/// [`open_mmap`] opens a path and maps what it finds there.  A caller that has
+/// already opened the file — to check its size and modification time, say, or
+/// because it was handed a descriptor and no path — can map that same file
+/// with this function: the mapping is of the file the handle refers to, even
+/// if another file has been renamed over its path in the meantime.
+///
+/// `source_dir` is the directory that relative external links resolve
+/// against.  The safety contract of [`open_mmap`] applies.
+#[allow(unsafe_code)]
+pub fn map_file(file: &std::fs::File, source_dir: std::path::PathBuf) -> Result<File, OxiH5Error> {
     // SAFETY: the file is opened read-only and we do not mutate the mapped
     // region anywhere in this library.  The caller must not truncate or write
     // to the file for the lifetime of the returned `File`.
-    let mmap = unsafe { memmap2::Mmap::map(&file) }.map_err(OxiH5Error::Io)?;
+    let mmap = unsafe { memmap2::Mmap::map(file) }.map_err(OxiH5Error::Io)?;
     Ok(File {
         data: FileData::Mapped(std::sync::Arc::new(mmap)),
         source_dir,
